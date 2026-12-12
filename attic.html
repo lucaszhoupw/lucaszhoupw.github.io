@@ -6,7 +6,7 @@
 <meta name="robots" content="noindex, nofollow" />
 <title>·</title>
 <link rel="icon" href="assets/favicon.svg" />
-<link rel="stylesheet" href="styles.css?v=18" />
+<link rel="stylesheet" href="styles.css?v=21" />
 <script>
   try { var t = localStorage.getItem("plz_theme"); if (t) document.documentElement.setAttribute("data-theme", t); } catch (e) {}
 </script>
@@ -85,7 +85,6 @@
   .sheet__sec p { font-size: 0.74rem; color: var(--faint); line-height: 1.6; margin: 0 0 8px; }
   .sheet input[type="password"] { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.82rem; padding: 9px 12px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--bg); color: var(--text); width: 100%; }
   .tok__row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
-  .tok__row label { font-size: 0.78rem; color: var(--muted); }
   .swatches { display: flex; gap: 12px; }
   .swatch { width: 22px; height: 48px; border-radius: 6px; border: 1px solid var(--border-strong); cursor: pointer; padding: 0; }
   .swatch--on { box-shadow: 0 0 0 3px var(--accent-tint); border-color: var(--accent); }
@@ -109,7 +108,7 @@
       <div class="app__actions">
         <button id="add-btn" class="btn btn--solid" type="button">+ 添加日程</button>
         <button id="settings-btn" class="btn" type="button">⚙ Settings</button>
-        <button class="btn" type="button" onclick="location.reload()"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin-right:4px"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Lock</button>
+        <button class="btn" type="button" id="lock-btn"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin-right:4px"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Lock</button>
       </div>
     </div>
 
@@ -128,10 +127,14 @@
       <div class="form__foot">
         <button id="save-btn" class="btn btn--solid" type="submit">Save &amp; commit</button>
         <button id="cancel-btn" class="btn" type="button">Cancel</button>
-        <span id="msg"></span>
+        <span id="msg" role="status"></span>
       </div>
     </form>
 
+    <div id="conflict" class="ssform" role="alert" hidden>
+      <p>这条日程已在其他设备上修改或删除，未覆盖对方的更改。可以先复制草稿，再载入最新日程。</p>
+      <button id="use-latest" class="btn" type="button">放弃本次修改并载入最新日程</button>
+    </div>
     <div id="cal" class="cal"></div>
     <div id="list" class="sslist"></div>
   </main>
@@ -145,12 +148,10 @@
       </div>
       <div class="sheet__sec">
         <h3>GitHub token · 保存时需要</h3>
-        <p>fine-grained token（Contents: Read and write，仅本仓库）。只存在本浏览器，与交易日志共用。</p>
+        <p>请使用仅限本仓库、具有 Contents 读写权限的 fine-grained token。令牌只在本次解锁期间有效，锁定、刷新或离开页面后清除。</p>
         <input id="pat" type="password" placeholder="github_pat_…" autocomplete="off" spellcheck="false" />
         <div class="tok__row">
-          <input id="pat-remember" type="checkbox" />
-          <label for="pat-remember">Remember on this device</label>
-          <button id="pat-clear" class="btn btn--sm" type="button" style="margin-left:auto">Forget</button>
+          <button id="pat-clear" class="btn btn--sm" type="button">清除令牌 · Forget</button>
         </div>
       </div>
       <div class="sheet__sec">
@@ -164,94 +165,40 @@
     </div>
   </div>
 
+  <script src="attic-sync.js?v=21"></script>
   <script>
   (function () {
     "use strict";
 
-    var REPO = "lucaszhoupw/lucaszhoupw.github.io";
-    var BRANCH = "main";
-    var STORE = "private/attic.enc";   // private schedule items (encrypted)
-    var SCHEDULE = "schedule.json";    // public schedule items (homepage reads this)
-    var ITER = 120000;
-    var PAT_KEY = "plz_gh_pat";
     var THEME_KEY = "plz_theme";
+    var state, draftId, draftTime, calYear, calMonth;
+    var saving = false;
+    function schedule() { return Array.from(state.items.values()); }
 
-    var PASSWORD = null, SESSION_SALT = null, storeSha = null, scheduleSha = null, keyCache = {};
-    var store = { schedule: [] };
-    var editing = null;
-    var calYear, calMonth;
-
-    function schedule() { return store.schedule || (store.schedule = []); }
-
-    // ---------- crypto ----------
-    function bytesToB64(b) { var s = "", CH = 0x8000; for (var i = 0; i < b.length; i += CH) s += String.fromCharCode.apply(null, b.subarray(i, i + CH)); return btoa(s); }
-    function saltHex(s) { var o = ""; for (var i = 0; i < s.length; i++) o += ("0" + s[i].toString(16)).slice(-2); return o; }
-    async function getKey(salt) {
-      var k = saltHex(salt); if (keyCache[k]) return keyCache[k];
-      var mat = await crypto.subtle.importKey("raw", new TextEncoder().encode(PASSWORD), "PBKDF2", false, ["deriveKey"]);
-      var key = await crypto.subtle.deriveKey({ name: "PBKDF2", salt: salt, iterations: ITER, hash: "SHA-256" }, mat, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
-      keyCache[k] = key; return key;
-    }
-    async function encStr(str) {
-      var salt = SESSION_SALT || crypto.getRandomValues(new Uint8Array(16));
-      if (!SESSION_SALT) SESSION_SALT = salt;
-      var iv = crypto.getRandomValues(new Uint8Array(12)), key = await getKey(salt);
-      var ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: iv }, key, new TextEncoder().encode(str)));
-      var all = new Uint8Array(28 + ct.length); all.set(salt, 0); all.set(iv, 16); all.set(ct, 28); return all;
-    }
-    async function decStr(bytes) {
-      var salt = bytes.slice(0, 16), iv = bytes.slice(16, 28), ct = bytes.slice(28), key = await getKey(salt);
-      return new TextDecoder().decode(new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: iv }, key, ct)));
-    }
-
-    // ---------- transport ----------
-    async function rawGet(path) {
-      var r = await fetch("https://raw.githubusercontent.com/" + REPO + "/" + BRANCH + "/" + path + "?t=" + Date.now(), { cache: "no-store" });
-      if (r.status === 404) return null; if (!r.ok) throw new Error("read " + r.status);
-      return new Uint8Array(await r.arrayBuffer());
-    }
-    async function ghSha(path, token) {
-      var r = await fetch("https://api.github.com/repos/" + REPO + "/contents/" + path + "?ref=" + BRANCH, { headers: { Authorization: "Bearer " + token, Accept: "application/vnd.github+json" } });
-      if (r.status === 404) return null; if (!r.ok) throw new Error("sha " + r.status); return (await r.json()).sha;
-    }
-    async function ghPut(path, b64, message, token, sha) {
-      var body = { message: message, content: b64, branch: BRANCH }; if (sha) body.sha = sha;
-      var r = await fetch("https://api.github.com/repos/" + REPO + "/contents/" + path, { method: "PUT", headers: { Authorization: "Bearer " + token, Accept: "application/vnd.github+json", "Content-Type": "application/json" }, body: JSON.stringify(body) });
-      if (!r.ok) { var t = await r.text(); throw new Error("commit " + r.status + " " + t.slice(0, 140)); } return r.json();
-    }
-    function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
-    async function putRetry(path, b64, message, token, getSha, setSha) {
-      var sha = getSha();
-      if (sha === null) { try { sha = await ghSha(path, token); } catch (e) { sha = null; } }
-      for (var a = 0; a < 4; a++) {
-        try { var res = await ghPut(path, b64, message, token, sha); setSha((res && res.content && res.content.sha) || null); return res; }
-        catch (e) { if (/commit 409|commit 422/.test(e.message || "") && a < 3) { await sleep(600 * (a + 1)); try { sha = await ghSha(path, token); } catch (e2) {} continue; } throw e; }
-      }
-    }
-    async function commitStore(token) {
-      var enc = await encStr(JSON.stringify({ schedule: store.schedule }));
-      return putRetry(STORE, bytesToB64(enc), "attic: update", token, function () { return storeSha; }, function (s) { storeSha = s; });
-    }
-    function publicScheduleJson() {
-      var items = schedule().filter(function (s) { return s.visibility === "public"; })
-        .sort(function (a, b) { var ka = a.start || "9999", kb = b.start || "9999"; return ka < kb ? -1 : ka > kb ? 1 : 0; })
-        .map(function (s) { return { id: s.id, dateEn: s.dateEn, dateZh: s.dateZh, descEn: s.descEn, descZh: s.descZh, start: s.start || "", end: s.end || "" }; });
-      return JSON.stringify({ items: items }, null, 2) + "\n";
-    }
-    async function commitSchedulePublic(token) {
-      var b64 = bytesToB64(new TextEncoder().encode(publicScheduleJson()));
-      return putRetry(SCHEDULE, b64, "schedule: update public", token, function () { return scheduleSha; }, function (s) { scheduleSha = s; });
-    }
-    async function saveAll(token) { await commitStore(token); await commitSchedulePublic(token); }
-
-    // ---------- token ----------
-    var patInput = document.getElementById("pat"), patRemember = document.getElementById("pat-remember");
-    function loadPat() { var s = ""; try { s = localStorage.getItem(PAT_KEY) || ""; } catch (e) {} if (s) { patInput.value = s; patRemember.checked = true; } }
+    // Only keep the token in the unlocked form. Discard legacy saved tokens.
+    var patInput = document.getElementById("pat");
+    try { localStorage.removeItem("plz_gh_pat"); } catch (e) {}
     function currentPat() { return patInput.value.trim(); }
-    function syncPat() { try { if (patRemember.checked && currentPat()) localStorage.setItem(PAT_KEY, currentPat()); else localStorage.removeItem(PAT_KEY); } catch (e) {} }
-    patInput.addEventListener("input", syncPat);
-    patRemember.addEventListener("change", syncPat);
-    document.getElementById("pat-clear").addEventListener("click", function () { patInput.value = ""; patRemember.checked = false; try { localStorage.removeItem(PAT_KEY); } catch (e) {} });
+    function forgetToken() { patInput.value = ""; }
+    document.getElementById("pat-clear").addEventListener("click", forgetToken);
+    function lock() {
+      AtticSync.lock();
+      forgetToken();
+      document.getElementById("form").reset();
+      document.getElementById("sheet").hidden = true;
+      document.getElementById("app").hidden = true;
+      document.getElementById("cal").replaceChildren();
+      document.getElementById("list").replaceChildren();
+      state = pendingRemote = null;
+    }
+    document.getElementById("lock-btn").addEventListener("click", function () {
+      lock();
+      location.reload();
+    });
+    window.addEventListener("pagehide", lock);
+    window.addEventListener("pageshow", function (event) {
+      if (event.persisted) location.reload();
+    });
 
     // ---------- theme + settings ----------
     function syncSwatches() { var cur = document.documentElement.getAttribute("data-theme"); document.querySelectorAll("[data-theme-pick]").forEach(function (b) { b.classList.toggle("swatch--on", b.getAttribute("data-theme-pick") === cur); }); }
@@ -262,57 +209,63 @@
     sheet.addEventListener("click", function (e) { if (e.target === sheet) sheet.hidden = true; });
 
     // ---------- gate ----------
-    var gateForm = document.getElementById("gate-form"), errEl = document.getElementById("err"), busyEl = document.getElementById("gate-busy"), goBtn = document.getElementById("go");
-    gateForm.addEventListener("submit", async function (e) {
-      e.preventDefault();
-      var pw = document.getElementById("pw").value; if (!pw) return;
-      errEl.hidden = true; busyEl.hidden = false; goBtn.disabled = true;
-      try {
-        var bytes = await rawGet(STORE);
-        if (bytes === null) { PASSWORD = pw; SESSION_SALT = null; keyCache = {}; store = { schedule: [] }; }
-        else { PASSWORD = pw; SESSION_SALT = bytes.slice(0, 16); keyCache = {}; var data = JSON.parse(await decStr(bytes)); store = { schedule: data.schedule || [] }; }
-        enterApp();
-      } catch (err) {
-        PASSWORD = null; SESSION_SALT = null; keyCache = {};
-        busyEl.hidden = true; goBtn.disabled = false; errEl.hidden = false;
-        errEl.textContent = (err && /read|sha|commit|network|fetch/i.test(err.message)) ? "网络错误，请重试。" : "密码错误。";
-        document.getElementById("pw").value = ""; document.getElementById("pw").focus();
-      }
-    });
-    function enterApp() {
-      document.getElementById("gate").remove();
-      document.getElementById("app").hidden = false;
-      document.title = "Schedule";
-      loadPat(); initMonth(); render(); syncPublicSchedule();
-      var tk = currentPat(); if (tk) ghSha(STORE, tk).then(function (s) { storeSha = s; }).catch(function () {});
+    function errorText(err) {
+      if (err.status === 401 || err.status === 403) return "请检查 GitHub 令牌、权限或请求限额。";
+      if (err.name === "OperationError") return "密码不正确或日程文件无法解密。";
+      if (err.name === "AbortError" || err instanceof TypeError) return "连接中断或超时，请重试。";
+      if (err instanceof SyntaxError) return "日程文件格式异常，请检查后重试。";
+      return err.message || "操作失败，请重试。";
     }
 
-    // merge public items from schedule.json so re-publishing never drops them
-    async function syncPublicSchedule() {
+    var gateForm = document.getElementById("gate-form"), errEl = document.getElementById("err");
+    var busyEl = document.getElementById("gate-busy"), goBtn = document.getElementById("go");
+    gateForm.addEventListener("submit", async function (e) {
+      e.preventDefault();
+      var pw = document.getElementById("pw");
+      if (!pw.value || goBtn.disabled) return;
+      errEl.hidden = true; busyEl.hidden = false; goBtn.disabled = true;
       try {
-        var r = await fetch(SCHEDULE + "?t=" + Date.now(), { cache: "no-store" });
-        if (!r.ok) return; var data = await r.json();
-        if (!data || !Array.isArray(data.items)) return;
-        var have = {}; schedule().forEach(function (s) { if (s.id) have[s.id] = true; });
-        var added = false;
-        data.items.forEach(function (it) {
-          var id = it.id || ("pub-" + (it.start || "") + "-" + (it.descEn || it.descZh || "").slice(0, 10));
-          if (!have[id]) { schedule().push({ id: id, dateEn: it.dateEn || "", dateZh: it.dateZh || "", descEn: it.descEn || "", descZh: it.descZh || "", start: it.start || "", end: it.end || "", visibility: "public", ts: Date.now() }); added = true; }
-        });
-        if (added) render();
-      } catch (e) {}
-    }
+        state = await AtticSync.unlock(pw.value);
+        document.getElementById("app").hidden = false;
+        initMonth(); render();
+        document.getElementById("gate").remove();
+        document.title = "Schedule";
+      } catch (err) {
+        lock();
+        busyEl.hidden = true; goBtn.disabled = false; errEl.hidden = false;
+        errEl.textContent = errorText(err);
+        pw.focus();
+      } finally {
+        pw.value = "";
+      }
+    });
 
     // ---------- form ----------
     var form = document.getElementById("form"), msg = document.getElementById("msg");
     var sf = { dateEn: document.getElementById("sf_dateEn"), dateZh: document.getElementById("sf_dateZh"), descEn: document.getElementById("sf_descEn"), descZh: document.getElementById("sf_descZh"), start: document.getElementById("sf_start"), end: document.getElementById("sf_end"), vis: document.getElementById("sf_vis") };
+    var conflict = document.getElementById("conflict");
+    var pendingRemote = null;
+
+    function closeForm() {
+      if (pendingRemote) {
+        state = pendingRemote;
+        pendingRemote = null;
+        render();
+      }
+      conflict.hidden = true;
+      form.hidden = true;
+      form.reset();
+    }
     document.getElementById("add-btn").addEventListener("click", function () { openForm(null, null); });
-    document.getElementById("cancel-btn").addEventListener("click", function () { editing = null; form.hidden = true; });
-    function schedById(id) { return schedule().filter(function (x) { return x.id === id; })[0]; }
+    document.getElementById("cancel-btn").addEventListener("click", closeForm);
+    document.getElementById("use-latest").addEventListener("click", closeForm);
     function schedLabel(s) { return (s.dateZh || s.dateEn || "（无日期）"); }
     function schedDesc(s) { return (s.descZh || s.descEn || ""); }
     function openForm(s, startDate) {
-      editing = s || null;
+      if (saving || pendingRemote) return;
+      // Keep the same ID if the response is lost and the user retries.
+      draftId = s ? s.id : crypto.randomUUID();
+      draftTime = s && s.ts ? s.ts : Date.now();
       form.hidden = false;
       sf.dateEn.value = s ? (s.dateEn || "") : "";
       sf.dateZh.value = s ? (s.dateZh || "") : "";
@@ -327,33 +280,62 @@
     }
     form.addEventListener("submit", async function (e) {
       e.preventDefault();
-      var token = currentPat();
-      if (!token) { msg.className = "err"; msg.textContent = "请在 ⚙ 设置里填写 GitHub token。"; sheet.hidden = false; return; }
+      if (saving || pendingRemote) return;
       var vis = sf.vis.value;
       var item = {
-        id: editing ? editing.id : (Date.now().toString(36) + Math.random().toString(36).slice(2, 6)),
+        id: draftId,
         dateEn: sf.dateEn.value.trim(), dateZh: sf.dateZh.value.trim(),
         descEn: sf.descEn.value.trim(), descZh: sf.descZh.value.trim(),
         start: sf.start.value || "", end: sf.end.value || "", visibility: vis,
-        ts: editing && editing.ts ? editing.ts : Date.now()
+        ts: draftTime
       };
       if (vis === "public") {
         if (!item.dateEn || !item.dateZh || !item.descEn || !item.descZh) { msg.className = "err"; msg.textContent = "公开日程必须填写中英文的时间和内容。"; return; }
       } else if (!item.descEn && !item.descZh) { msg.className = "err"; msg.textContent = "请填写内容。"; return; }
-      var btn = document.getElementById("save-btn"); btn.disabled = true; msg.className = ""; msg.textContent = "Committing…";
-      var idx = editing ? schedule().findIndex(function (x) { return x.id === editing.id; }) : -1;
-      if (idx >= 0) schedule()[idx] = item; else schedule().push(item);
-      try { await saveAll(token); editing = null; msg.className = "ok"; msg.textContent = "Saved."; form.hidden = true; render(); }
-      catch (err) { msg.className = "err"; msg.textContent = "Failed: " + (err && err.message ? err.message : "error"); }
-      finally { btn.disabled = false; }
+      await saveChange(item.id, item);
     });
-    async function deleteSched(s) {
-      if (!window.confirm("删除这条日程？" + (s.visibility === "public" ? "（也会从主页移除）" : ""))) return;
-      var token = currentPat(); if (!token) { sheet.hidden = false; window.alert("需要 GitHub token 才能删除。"); return; }
-      var idx = schedule().findIndex(function (x) { return x.id === s.id; }); if (idx < 0) return;
-      var backup = schedule().slice(); schedule().splice(idx, 1);
-      try { await saveAll(token); render(); }
-      catch (e) { store.schedule = backup; window.alert("删除失败：" + (e && e.message ? e.message : "error")); }
+
+    function deleteSched(s) {
+      if (saving || pendingRemote) return;
+      if (!form.hidden) { window.alert("请先保存或取消正在编辑的日程。"); return; }
+      if (window.confirm("删除这条日程？" + (s.visibility === "public" ? "（也会从主页移除）" : ""))) {
+        saveChange(s.id, undefined);
+      }
+    }
+
+    async function saveChange(id, item) {
+      var token = currentPat();
+      if (!token) {
+        sheet.hidden = false;
+        patInput.focus();
+        return;
+      }
+      saving = true;
+      form.inert = true;
+      listEl.inert = true;
+      msg.className = "";
+      msg.textContent = "正在保存…";
+      try {
+        state = await AtticSync.save(state, id, item, token);
+        closeForm();
+        render();
+      } catch (err) {
+        if (err.latest) {
+          pendingRemote = err.latest;
+          conflict.hidden = false;
+          conflict.scrollIntoView({ block: "nearest" });
+        }
+        if (item) {
+          msg.className = "err";
+          msg.textContent = errorText(err);
+        } else if (!err.latest) {
+          window.alert("删除失败。" + errorText(err));
+        }
+      } finally {
+        saving = false;
+        form.inert = false;
+        listEl.inert = false;
+      }
     }
 
     // ---------- calendar ----------

@@ -22,6 +22,24 @@
       }
     }
 
+    // Localize labels and tooltips without replacing button contents.
+    const labels = {
+      "Primary": "主导航", "Switch language": "切换语言", "Close": "关闭",
+      "Previous": "上一张", "Next": "下一张", "Jump to year": "按年份浏览",
+      "Province": "选择省份", "Toggle privacy": "切换隐私模式",
+      "Green theme": "绿色主题", "Blue theme": "蓝色主题", "Red theme": "红色主题",
+      "Green": "绿色", "Red": "红色", "Blue": "蓝色"
+    };
+    document.querySelectorAll("[aria-label], [title]").forEach(function (el) {
+      for (const attr of ["aria-label", "title"]) {
+        const orig = "data-" + attr + "-en";
+        const en = el.getAttribute(orig) || el.getAttribute(attr);
+        if (!Object.hasOwn(labels, en)) continue;
+        el.setAttribute(orig, en);
+        el.setAttribute(attr, lang === "zh" ? labels[en] : en);
+      }
+    });
+
     // Document title
     var titleEn = document.body.getAttribute("data-title-en");
     var titleZh = document.body.getAttribute("data-title-zh");
@@ -302,74 +320,94 @@
     });
   }
 
-  // Travels modal — tab between maps; lazy-load each SVG on first view.
-  function initTravels() {
-    var modal = document.getElementById("modal-travels");
-    if (!modal) return;
-    var tabs = modal.querySelectorAll(".map-tab");
-    var panels = modal.querySelectorAll(".map-panel");
-
-    function ensureSvg(panel) {
-      var stage = panel.querySelector(".map-stage");
-      if (!stage || stage.getAttribute("data-loaded")) return;
-      var url = stage.getAttribute("data-svg");
-      stage.setAttribute("data-loaded", "1");
-      fetch(url).then(function (r) { return r.text(); })
-        .then(function (t) { stage.innerHTML = t; })
-        .catch(function () { stage.setAttribute("data-loaded", ""); });
-    }
-    function show(map) {
-      Array.prototype.forEach.call(tabs, function (t) {
-        t.classList.toggle("is-active", t.getAttribute("data-map") === map);
-      });
-      Array.prototype.forEach.call(panels, function (p) {
-        var on = p.getAttribute("data-panel") === map;
-        p.hidden = !on;
-        if (on) ensureSvg(p);
-      });
-    }
-    Array.prototype.forEach.call(tabs, function (t) {
-      t.addEventListener("click", function () { show(t.getAttribute("data-map")); });
-    });
-    // Load the default (world) map when the modal is opened.
-    var trigger = document.querySelector('[data-modal="modal-travels"]');
-    if (trigger) trigger.addEventListener("click", function () { show("world"); });
+  function localized(tag, en, zh) {
+    const el = document.createElement(tag);
+    el.dataset.en = en;
+    el.dataset.zh = zh;
+    el.textContent = document.documentElement.lang === "zh" ? zh : en;
+    return el;
   }
 
-  // Cities page: province buttons swap prefecture/district maps (lazy-loaded).
-  function initCities() {
-    var nav = document.querySelector(".prov-nav");
-    if (!nav) return;
-    var btns = document.querySelectorAll(".prov-btn");
-    var panels = document.querySelectorAll(".prov-panel");
+  function status(container, en, zh, retry) {
+    const isList = container.tagName === "UL";
+    const row = document.createElement(isList ? "li" : "div");
+    row.className = isList ? "sched__item sched__empty" : "map-status";
+    row.setAttribute("role", "status");
+    row.append(localized("span", en, zh));
+    if (retry) {
+      const btn = localized("button", "Retry", "重试");
+      btn.type = "button";
+      btn.className = "load-retry";
+      btn.addEventListener("click", retry);
+      row.append(btn);
+    }
+    container.replaceChildren(row);
+  }
 
-    function ensure(p) {
-      var st = p.querySelector(".map-stage");
-      if (!st || st.getAttribute("data-loaded")) return;
-      var u = st.getAttribute("data-svg");
-      st.setAttribute("data-loaded", "1");
-      fetch(u).then(function (r) { return r.text(); })
-        .then(function (t) { st.innerHTML = t; })
-        .catch(function () { st.setAttribute("data-loaded", ""); });
+  async function loadText(url, cache) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    try {
+      const response = await fetch(url, { cache, signal: controller.signal });
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      return await response.text();
+    } finally {
+      clearTimeout(timer);
     }
-    function show(code) {
-      Array.prototype.forEach.call(btns, function (b) {
-        b.classList.toggle("is-active", b.getAttribute("data-prov") === code);
+  }
+
+  // All local maps use a single SVG with path geometry. Only import those
+  // attributes, never a server error page or arbitrary active markup.
+  function parseMap(text) {
+    const ns = "http://www.w3.org/2000/svg";
+    const root = new DOMParser().parseFromString(text, "image/svg+xml").documentElement;
+    if (root.localName !== "svg" || root.namespaceURI !== ns ||
+        !root.hasAttribute("viewBox") || !root.children.length) {
+      throw new Error("Invalid map");
+    }
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("class", "travel-map");
+    svg.setAttribute("viewBox", root.getAttribute("viewBox"));
+    for (const shape of root.children) {
+      if (shape.localName !== "path" || !shape.getAttribute("d")) throw new Error("Invalid shape");
+      const path = document.createElementNS(ns, "path");
+      path.setAttribute("class", shape.getAttribute("class") || "rg");
+      path.setAttribute("d", shape.getAttribute("d"));
+      svg.append(path);
+    }
+    return svg;
+  }
+
+  async function loadMap(stage) {
+    if (stage.dataset.loaded || stage.getAttribute("aria-busy") === "true") return;
+    stage.setAttribute("aria-busy", "true");
+    status(stage, "Loading map…", "正在加载地图…");
+    try {
+      const text = await loadText(stage.dataset.svg, "default");
+      stage.replaceChildren(parseMap(text));
+      stage.dataset.loaded = "1";
+    } catch {
+      status(stage, "Map unavailable.", "地图加载失败。", () => loadMap(stage));
+    } finally {
+      stage.setAttribute("aria-busy", "false");
+    }
+  }
+
+  function initMaps(buttonSelector, panelSelector, key, trigger) {
+    const buttons = document.querySelectorAll(buttonSelector);
+    if (!buttons.length) return;
+    const panels = document.querySelectorAll(panelSelector);
+    const initial = document.querySelector(buttonSelector + ".is-active") || buttons[0];
+    function select(button) {
+      buttons.forEach(b => b.classList.toggle("is-active", b === button));
+      panels.forEach(panel => {
+        panel.hidden = panel.dataset.panel !== button.dataset[key];
+        if (!panel.hidden) loadMap(panel.querySelector(".map-stage"));
       });
-      Array.prototype.forEach.call(panels, function (p) {
-        var on = p.getAttribute("data-panel") === code;
-        p.hidden = !on;
-        if (on) ensure(p);
-      });
     }
-    Array.prototype.forEach.call(btns, function (b) {
-      b.addEventListener("click", function () { show(b.getAttribute("data-prov")); });
-    });
-    var def = document.querySelector(".prov-btn.is-active");
-    if (def) {
-      var p = document.querySelector('.prov-panel[data-panel="' + def.getAttribute("data-prov") + '"]');
-      if (p) ensure(p);
-    }
+    buttons.forEach(b => b.addEventListener("click", () => select(b)));
+    if (trigger) trigger.addEventListener("click", () => select(initial));
+    else select(initial);
   }
 
   // Nav "CV" dropdown: download the CV PDF, or show a modal if it isn't up yet.
@@ -402,70 +440,65 @@
     });
   }
 
-  // Load the public schedule from schedule.json (editable from the attic page).
+  // Compare local calendar dates without including daylight-saving offsets.
   function initSchedule() {
-    var list = document.getElementById("sched-list");
+    const list = document.getElementById("sched-list");
     if (!list) return;
-    function parseYMD(s) {
-      if (!s) return null;
-      var p = String(s).split("-");
-      if (p.length !== 3) return null;
-      var d = new Date(+p[0], +p[1] - 1, +p[2]);
-      return isNaN(d.getTime()) ? null : d;
+    let loadedAt = 0;
+
+    function render(items) {
+      const now = new Date();
+      const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+      const rows = document.createDocumentFragment();
+      for (const item of items) {
+        const end = item.end || item.start;
+        const age = end ? (today - Date.parse(end + "T00:00:00Z")) / 86400000 : 0;
+        if (age >= 7) continue;
+        const row = document.createElement("li");
+        row.className = "sched__item" + (age >= 2 ? " sched__item--expired" : "");
+        const date = localized("div", item.dateEn || "", item.dateZh || item.dateEn || "");
+        date.className = "sched__date";
+        const desc = localized("div", item.descEn || "", item.descZh || item.descEn || "");
+        desc.className = "sched__desc";
+        row.append(date, desc);
+        rows.append(row);
+      }
+      if (rows.childElementCount) list.replaceChildren(rows);
+      else status(list, "No recent schedule.", "暂无近期日程。");
     }
-    fetch("schedule.json?t=" + Date.now(), { cache: "no-store" })
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (data) {
-        if (!data || !Array.isArray(data.items)) return; // network fail -> keep static fallback
-        var today = new Date(); today.setHours(0, 0, 0, 0);
-        list.innerHTML = "";
-        var shown = 0;
-        data.items.forEach(function (it) {
-          // expiry is judged by the item's end date (or start if no end)
-          var endD = parseYMD(it.end || it.start), expired = false;
-          if (endD) {
-            var daysPast = Math.floor((today - endD) / 86400000);
-            if (daysPast >= 7) return;          // ≥7 days old: hide entirely
-            if (daysPast >= 2) expired = true;  // 2–6 days old: dim as expired
-            // ≤1 day old (or still upcoming/ongoing): show normally
-          }
-          var li = document.createElement("li"); li.className = "sched__item" + (expired ? " sched__item--expired" : "");
-          var d = document.createElement("div"); d.className = "sched__date";
-          d.setAttribute("data-en", it.dateEn || ""); d.setAttribute("data-zh", it.dateZh || it.dateEn || "");
-          var p = document.createElement("div"); p.className = "sched__desc";
-          p.setAttribute("data-en", it.descEn || ""); p.setAttribute("data-zh", it.descZh || it.descEn || "");
-          li.appendChild(d); li.appendChild(p); list.appendChild(li); shown++;
-        });
-        if (!shown) {
-          var li = document.createElement("li"); li.className = "sched__item sched__empty";
-          li.setAttribute("data-en", "No recent schedule."); li.setAttribute("data-zh", "暂无近期日程。");
-          list.appendChild(li);
-        }
-        var lang = document.documentElement.getAttribute("lang") === "zh" ? "zh" : "en";
-        list.querySelectorAll("[data-en]").forEach(function (el) {
-          el.textContent = el.getAttribute(lang === "zh" ? "data-zh" : "data-en") || "";
-        });
-      })
-      .catch(function () {});
+
+    async function refresh() {
+      if (list.getAttribute("aria-busy") === "true") return;
+      list.setAttribute("aria-busy", "true");
+      status(list, "Loading schedule…", "正在加载日程…");
+      try {
+        const data = JSON.parse(await loadText("schedule.json", "no-store"));
+        if (!Array.isArray(data.items)) throw new Error("Invalid schedule");
+        render(data.items);
+        loadedAt = Date.now();
+      } catch {
+        loadedAt = 0;
+        status(list, "Schedule unavailable.", "日程加载失败。", refresh);
+      } finally {
+        list.setAttribute("aria-busy", "false");
+      }
+    }
+    document.querySelector('[data-modal="modal-schedule"]').addEventListener("click", () => {
+      if (Date.now() - loadedAt > 60000) refresh();
+    });
+    refresh();
   }
 
-  // Hidden entrances: type a secret word anywhere to open a private page.
+  // Type the shortcut outside form fields to open the schedule manager.
   function initSecretEntrance() {
-    var DOORS = {           // secret word -> page (change these to your own)
-      "ledger": "private.html",
-      "attic": "attic.html"
-    };
-    var maxLen = 0, w;
-    for (w in DOORS) maxLen = Math.max(maxLen, w.length);
+    var shortcut = "attic";
     var buf = "";
     document.addEventListener("keydown", function (e) {
       var tag = (document.activeElement && document.activeElement.tagName) || "";
       if (tag === "INPUT" || tag === "TEXTAREA") return;
       if (!e.key || e.key.length !== 1 || !/[a-z]/i.test(e.key)) return;
-      buf = (buf + e.key.toLowerCase()).slice(-maxLen);
-      for (var word in DOORS) {
-        if (buf.slice(-word.length) === word) { window.location.href = DOORS[word]; return; }
-      }
+      buf = (buf + e.key.toLowerCase()).slice(-shortcut.length);
+      if (buf === shortcut) window.location.href = "attic.html";
     });
   }
 
@@ -483,8 +516,8 @@
     initTilt();
     initDropdown();
     initFeedEnd();
-    initTravels();
-    initCities();
+    initMaps(".map-tab", ".map-panel", "map", document.querySelector('[data-modal="modal-travels"]'));
+    initMaps(".prov-btn", ".prov-panel", "prov");
     initCvDownload();
     initSchedule();
     initSecretEntrance();

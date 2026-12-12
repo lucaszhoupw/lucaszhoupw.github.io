@@ -9,29 +9,21 @@
         data-theme="blue"    (deep blue)
    ============================================================= */
 
-/* =============================================================
-   Self-hosted Chinese serif (Noto Serif SC), two-stage loading:
-   1) A small "common" subset (~3,800 everyday characters, GB2312
-      level-1) loads fast and covers virtually all text.
-   2) The full library (variable font, all ~31k glyphs) is fetched
-      ONLY if a rare character outside the common set appears.
-   Bundled in the repo so mainland-China visitors (who cannot reach
-   Google Fonts) get the song typeface. Latin text uses Georgia, so
-   these files only download when Chinese is actually displayed.
-   ============================================================= */
+/* The two small subsets cover the site's text. Keep the full variable
+   font as a fallback for new Han characters in dynamic schedules. */
 @font-face {
   font-family: "Noto Serif SC";
   font-style: normal;
   font-weight: 400;
   font-display: swap;
-  src: url("fonts/NotoSerifSC-common-400.woff2") format("woff2");
+  src: url("fonts/NotoSerifSC-common-400.woff2?v=21") format("woff2");
 }
 @font-face {
   font-family: "Noto Serif SC";
   font-style: normal;
   font-weight: 700;
   font-display: swap;
-  src: url("fonts/NotoSerifSC-common-700.woff2") format("woff2");
+  src: url("fonts/NotoSerifSC-common-700.woff2?v=21") format("woff2");
 }
 @font-face {
   font-family: "Noto Serif SC Full";
@@ -39,6 +31,7 @@
   font-weight: 200 900;
   font-display: swap;
   src: url("fonts/NotoSerifSC.woff2") format("woff2");
+  unicode-range: U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+20000-323AF;
 }
 
 /* ---- Green (default) ---- */
@@ -757,7 +750,7 @@ html[lang="zh"] .cv-group__head { font-variant: normal; }
 
 @media (max-width: 600px) {
   body { font-size: 16px; }
-  .nav__inner { height: 56px; }
+  .nav__inner { height: 56px; padding-inline: clamp(8px, 5vw - 8px, 18px); }
   .nav__brand { display: none; }
   .nav__links { gap: 2px; }
   .nav__link { padding: 7px 7px; }
@@ -849,7 +842,7 @@ body.modal-open { overflow: hidden; }
 .score-row--total dd { color: var(--accent); }
 
 /* Schedule modal — a small accent-coloured timeline */
-.modal__dialog--wide { max-width: 384px; }
+.modal__dialog--wide { max-width: 384px; max-height: 90vh; overflow-y: auto; }
 .sched { list-style: none; margin: 2px 0 0; padding: 0; }
 .sched__item {
   position: relative;
@@ -878,7 +871,7 @@ body.modal-open { overflow: hidden; }
   font-size: 0.95rem;
   line-height: 1.55;
 }
-/* expired items (1–6 days past): dimmed grey */
+/* expired items (2–6 days past): dimmed grey */
 .sched__item--expired { opacity: 0.5; }
 .sched__item--expired::before { background: var(--muted); }
 .sched__item--expired .sched__date { color: var(--muted); }
@@ -1131,6 +1124,27 @@ body.privacy .nav__brand .nm-given { display: none; }
 .map-tab.is-active { background: var(--accent); color: #fff; border-color: var(--accent); }
 
 .map-stage { margin-bottom: 14px; min-height: 40px; }
+.map-status {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 100px;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+.map-stage:not([data-loaded]) + .map-note { display: none; }
+.load-retry {
+  margin-left: 8px;
+  padding: 4px 12px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  font: inherit;
+  font-style: normal;
+  color: var(--accent);
+  background: transparent;
+  cursor: pointer;
+}
+.load-retry:hover { background: var(--accent-tint); }
 .travel-map { width: 100%; height: auto; display: block; }
 .travel-map .rg {
   fill: var(--accent-tint-2);

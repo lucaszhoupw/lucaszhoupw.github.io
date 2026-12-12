@@ -9,10 +9,9 @@ frameworks, no CDNs** (the sandbox network policy blocks jsDelivr/aliyun etc.;
 
 - Develop on `claude/funny-dirac-bYso2`, commit there, then merge into `main`
   with `git merge --no-ff` and push both. Pages only deploys from `main`.
-- The user also commits directly to `main` from the website UI (encrypted
-  journal entries, photo uploads) — **always `git pull origin main` before
-  merging**, and expect binary conflicts on `private/*.enc` (resolve by taking
-  the newer side, usually main's).
+- The user also commits directly to `main` from the website UI (schedule
+  updates, photo uploads) — **always `git pull origin main` before
+  merging**, and check for binary conflicts on `private/attic.enc`.
 - If a push "didn't show up" on the live site: check the latest
   **"pages build and deployment"** workflow run. Pages builds occasionally get
   `cancelled`; retrigger with an empty commit to `main`.
@@ -21,27 +20,31 @@ frameworks, no CDNs** (the sandbox network policy blocks jsDelivr/aliyun etc.;
 
 | File | What it is |
 |---|---|
-| `index.html` | Homepage (about, publications, skills, links, modals: schedule/travels/chinese/gaokao/duolingo/CV) |
+| `index.html` | Homepage (about, publications, skills, links and score modals) |
 | `gallery.html` | Photo feed by year; `cities.html` province/city maps; `404.html`, `sitemap.xml`, `robots.txt` |
-| `site.js` | Shared JS: language toggle, modals, lightbox, schedule loader, secret entrances |
+| `components.js` | Shared navigation, travels, schedule and CV dialogs. Load before `site.js` on all three public pages |
+| `site.js` | Shared JS: language toggle, modals, lightbox, map and schedule loading, schedule shortcut |
 | `styles.css` | All shared styles; 3 themes via `[data-theme]` (green/red/blue) |
-| `private.html` | **Hidden trading journal** (ES/NQ futures) — see below |
-| `attic.html` | **Hidden schedule manager** — edits `schedule.json` (public) + `private/attic.enc` (private items) |
-| `schedule.json` | Public schedule; homepage modal fetches it (auto-expires: ≤1 day past = normal, 2–6 = greyed, ≥7 = hidden) |
-| `private/*.enc` | AES ciphertext only (journal.enc, attic.enc, img/*.enc). Repo is public — this is by design |
+| `attic.html` | **Hidden schedule manager** — calendar, forms and conflict prompts |
+| `attic-sync.js` | Encryption, per-item merges and GitHub commits for the schedule manager |
+| `schedule.json` | Shared public schedule on the homepage, gallery and cities (≤1 day past = normal, 2–6 = greyed, ≥7 = hidden) |
+| `private/attic.enc` | AES ciphertext only. Repo is public — this is by design |
 | `assets/maps/` | Generated SVGs: world/china/usa + `cities/<adcode>.svg` per province |
-| `fonts/` | Self-hosted Noto Serif SC (common GB2312 subset 400/700 + full variable fallback); Latin = Georgia |
+| `fonts/` | Self-hosted Noto Serif SC (site-specific 400/700 subsets + full variable fallback); Latin = Georgia |
 
 ## Core conventions
 
 - **Bilingual model**: every translatable element carries `data-en` / `data-zh`;
   `applyLang()` swaps `textContent` (or `innerHTML` when `data-html` present).
   Language is **never persisted** — every load starts in English (no flash).
-- **Cache busting**: `styles.css?v=N` / `site.js?v=N` (currently **v=18**),
-  map SVGs have their own `?v=`. Bump when editing those files, across ALL
-  HTML pages consistently.
+- **Cache busting**: keep `?v=N` on all shared scripts and styles consistent
+  across HTML pages. Refresh font URLs in CSS when rebuilding subsets.
+  Map SVGs have their own versions.
+- **Fonts**: run `python3 fonts/build-fonts.py` after adding Chinese text
+  (requires fonttools and brotli). It scans top-level HTML, JS, CSS and
+  `schedule.json`; unlisted Han characters can trigger the full font download.
 - **Themes**: homepage picks a random theme per session (sessionStorage
-  `plz-theme`); private/attic persist a chosen theme in localStorage `plz_theme`.
+  `plz-theme`); attic persists a chosen theme in localStorage `plz_theme`.
 - **Images**: before committing photos, resize to width 1100px, JPEG q82, and
   **strip EXIF (user photos often contain GPS — privacy!)**. Re-save via PIL
   without exif achieves this.
@@ -56,52 +59,29 @@ frameworks, no CDNs** (the sandbox network policy blocks jsDelivr/aliyun etc.;
   `rg` / `rg--lived` / `rg--travel` / `rg--pass`. Regenerate the whole SVG to
   change a city's class (paths are anonymous); keep the same viewBox.
 
-## Secret pages & crypto (do not weaken)
+## Schedule manager & crypto (do not weaken)
 
-- Entrances: typing `ledger` anywhere → `private.html`; `attic` → `attic.html`
-  (`initSecretEntrance()` in site.js, `DOORS` map).
+- Typing `attic` opens `attic.html` (`initSecretEntrance()` in site.js).
 - Crypto: PBKDF2-SHA256 **120k iterations** → AES-256-GCM. Blob layout
-  `salt(16) | iv(12) | ciphertext`. One session salt per store, derived key
-  cached per salt. **Passwords are never stored anywhere**; journal and attic
-  use *different* passwords. First login with no .enc file sets the password.
-- Writes go through the GitHub Contents API with a fine-grained PAT
-  (Contents: Read/write, this repo only) kept in localStorage `plz_gh_pat`.
-  Reads use raw.githubusercontent.com (no token). Commits retry on 409/422
-  with sha re-fetch (`commitJournal` / `putRetry`).
-- The user's trading data/password must never appear in code, commits, or
-  chat. Never re-add raw uploads with GPS EXIF. Commit messages for journal
-  data are generic on purpose.
-
-## Trading journal domain rules (private.html)
-
-- Instruments ES/NQ/MES/MNQ; $/point 50/20/5/2; commission per contract
-  ES/NQ $3.50, MES/MNQ $1.00; tick = 0.25pt (validity: 4×(pnl+comm)/pointValue
-  must be integer).
-- points = (pnl + comm) / pointValue / size (per contract). R = pnl / risk.
-- Numbers are **stored as plain numbers**, formatted (`$`, signs, 2dp) only on
-  display (`money()`, `attachMoney` live-format inputs).
-- Accounts: objects `{name,size,initialBalance,maxDrawdown,drawdownMode
-  (Intraday|EOD),stage(Evaluation|Funded),status(ongoing|breached|passed)}`,
-  plus `config.defaultAccount`. breached/passed accounts are hidden from entry
-  forms but stay visible in dashboard/export. Renaming prompts to migrate
-  history (name-keyed!).
-- Day entries: date, dayType (configurable vocab), tradeCount 0–10 (0 = flat
-  day), account, balance, violation (0/1), trades[], plan/analysis (text+
-  encrypted images), psych (text). Trades may have `exits[]` (分批离场
-  scale-out, totals auto-summed) and `subs[]` (copy-trades to other accounts,
-  size = main×multiplier).
-- Trailing drawdown: limit line ratchets up only. Intraday = per new equity
-  high; EOD = at day close (a recorded day is already closed). The chart also
-  has a per-trade high-water-mark variant (`chartLimit`), toggleable.
-- Ledger (账本): income/expense cash flow, USD only; category 税收 (tax) is
-  recorded but excluded from income/net, included in payout.
-- Export tab produces self-describing Markdown (field dictionary first) meant
-  to be fed to an AI; per-account or all-accounts.
+  `salt(16) | iv(12) | ciphertext`. Keep only the non-exportable key and
+  salt while unlocked. **Never persist passwords or tokens**.
+- The fine-grained PAT (Contents: Read/write, this repo only) is entered
+  per unlocked session and cleared on lock or page exit. Only API calls
+  during saves use it. Raw file downloads are unauthenticated.
+- Read both files at one commit SHA. Replay a single item on the latest
+  snapshot, preserving unrelated changes. Keep the draft on a conflict.
+  Publish encrypted data and any public changes in one Git commit with
+  a non-forced ref update. On 409/422, reload and recheck before retrying.
+- Keep private schedule details and passwords out of code, commits and chat.
+  Never re-add raw uploads with GPS EXIF.
 
 ## Validation before committing
 
 ```bash
 node -c site.js
+node -c components.js
+node -c attic-sync.js
+node --test tests/attic-sync.test.cjs
 # inline scripts of every page:
 for f in *.html; do node -e "const h=require('fs').readFileSync('$f','utf8');(h.match(/<script>([\s\S]*?)<\/script>/g)||[]).forEach((b,i)=>{try{new Function(b.replace(/^<script>/,'').replace(/<\/script>$/,''))}catch(e){console.log('$f',i,e.message);process.exit(1)}});console.log('$f OK')"; done
 node -e "JSON.parse(require('fs').readFileSync('schedule.json','utf8'))"
@@ -111,9 +91,5 @@ python3 -c "import xml.dom.minidom as m,glob; [m.parse(f) for f in glob.glob('as
 ## Known deliberate quirks
 
 - `404.html` uses absolute paths (`/styles.css`) — correct for a 404 page.
-- Homepage schedule keeps a static fallback list in HTML in case the
-  `schedule.json` fetch fails.
-- Known open items (user aware, chose to defer): `private.html` uses UTC dates
-  for "today" defaults (off-by-one before 8am Beijing); user-entered names are
-  not HTML-escaped everywhere; decrypted screenshots re-fetched per render
-  (no cache); no full-JSON backup/import.
+- Serve previews over HTTP to load maps and the public schedule. Failed
+  requests show a localized retry action, not an outdated static list.
